@@ -1,0 +1,81 @@
+// Pruebas de referencia didáctica generadas con asistencia de IA.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { once } = require('node:events');
+const port = 54823;
+process.env.BOOK_API_URL = 'http://127.0.0.1:' + port;
+const app = require('../index');
+const client = require('../router/general');
+
+test('Flujo completo de API de práctica', async t => {
+  const server = app.listen(port, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const url = process.env.BOOK_API_URL;
+  const request = async (path, { method = 'GET', body, cookie } = {}) => {
+    const headers = {};
+    if (body) headers['Content-Type'] = 'application/json';
+    if (cookie) headers.Cookie = cookie;
+    const response = await fetch(url + path, {
+      method, headers, body: body ? JSON.stringify(body) : undefined
+    });
+    return { status: response.status, data: await response.json(),
+      cookie: response.headers.get('set-cookie')?.split(';')[0] };
+  };
+  const pass = (name, result) => console.log('OK | ' + name + (result ? ' | ' + result : ''));
+  const catalog = await request('/');
+  assert.equal(catalog.status, 200);
+  assert.equal(Object.keys(catalog.data).length, 10);
+  pass('Catálogo', '10 libros');
+  const isbn = await request('/isbn/1');
+  assert.equal(isbn.status, 200);
+  assert.equal(isbn.data.title, catalog.data['1'].title);
+  pass('Búsqueda ISBN', 'HTTP 200');
+  assert.equal((await request('/isbn/999')).status, 404);
+  pass('ISBN inexistente', 'HTTP 404');
+  const author = await request('/author/' + encodeURIComponent(isbn.data.author));
+  assert.equal(author.status, 200);
+  assert.equal(author.data['1'].author, isbn.data.author);
+  pass('Búsqueda autor', 'HTTP 200');
+  const title = await request('/title/' + encodeURIComponent(isbn.data.title));
+  assert.equal(title.data['1'].title, isbn.data.title);
+  pass('Búsqueda título', 'HTTP 200');
+  assert.deepEqual((await request('/review/1')).data, {});
+  pass('Reseñas iniciales', 'vacías');
+  assert.equal((await request('/customer/auth/review/1', {method:'PUT', body:{review:'Texto de prueba'}})).status, 401);
+  pass('Protección sin sesión', 'HTTP 401');
+  const credentials = {username:'practice_reader', password:'Test-only-1234'};
+  assert.equal((await request('/register', {method:'POST',body:credentials})).status, 201);
+  pass('Registro usuario', 'HTTP 201');
+  assert.equal((await request('/register', {method:'POST',body:credentials})).status, 400);
+  pass('Registro duplicado', 'HTTP 400');
+  assert.equal((await request('/customer/login', {method:'POST',body:{...credentials,password:'incorrect'}})).status, 401);
+  pass('Login incorrecto', 'HTTP 401');
+  const login = await request('/customer/login', {method:'POST',body:credentials});
+  assert.equal(login.status, 200);
+  assert.ok(login.cookie);
+  pass('Login y sesión', 'HTTP 200 (cookie omitida)');
+  assert.equal((await request('/customer/auth/review/1', {method:'PUT',cookie:login.cookie,body:{review:'Lectura entretenida'}})).status, 200);
+  assert.equal((await request('/review/1')).data[credentials.username], 'Lectura entretenida');
+  pass('Agregar reseña', 'HTTP 200');
+  await request('/customer/auth/review/1', {method:'PUT',cookie:login.cookie,body:{review:'Reseña actualizada'}});
+  assert.equal((await request('/review/1')).data[credentials.username], 'Reseña actualizada');
+  pass('Actualizar reseña', 'HTTP 200');
+  const other = {username:'other_reader',password:'Test-only-5678'};
+  await request('/register',{method:'POST',body:other});
+  const anotherLogin = await request('/customer/login',{method:'POST',body:other});
+  assert.equal((await request('/customer/auth/review/1',{method:'DELETE',cookie:anotherLogin.cookie})).status,404);
+  pass('Protección de reseña ajena', 'HTTP 404');
+  assert.equal((await request('/customer/auth/review/1',{method:'DELETE',cookie:login.cookie})).status,200);
+  assert.deepEqual((await request('/review/1')).data,{});
+  pass('Eliminar reseña propia', 'HTTP 200');
+  const all = await new Promise((resolve,reject) => client.fetchAllBooks((err,data) => err ? reject(err) : resolve(data)));
+  assert.equal(Object.keys(all).length,10);
+  pass('Axios callback', '10 libros');
+  assert.equal((await client.fetchByISBN(1)).title,isbn.data.title);
+  pass('Axios Promise', 'ISBN');
+  assert.ok((await client.fetchByAuthor(isbn.data.author))['1']);
+  pass('Axios async/await', 'autor');
+  assert.ok((await client.fetchByTitle(isbn.data.title))['1']);
+  pass('Axios async/await', 'título');
+});
